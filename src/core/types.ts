@@ -919,6 +919,8 @@ export type SpendingCategory =
   | "subscriptions"
   | "health"
   | "shopping"
+  | "pets"
+  | "cannabis"
   | "circles" // anke contributions / repayments
   | "transfers"
   | "other";

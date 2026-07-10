@@ -39,6 +39,8 @@ export const CATEGORY_META: Record<SpendingCategory, CategoryMeta> = {
   subscriptions: { label: "Subscriptions", icon: "repeat", color: "#ec4899" },
   health: { label: "Health", icon: "fitness", color: "#14b8a6" },
   shopping: { label: "Shopping", icon: "bag", color: "#f97316" },
+  pets: { label: "Pets", icon: "paw", color: "#8b5cf6" },
+  cannabis: { label: "Cannabis", icon: "leaf", color: "#4d7c0f" },
   circles: { label: "Circles", icon: "people", color: "#e5a63d" },
   transfers: { label: "Transfers", icon: "swap-horizontal", color: "#64748b" },
   other: { label: "Other", icon: "ellipsis-horizontal", color: "#9ca3af" },
@@ -55,6 +57,8 @@ export const BUDGETABLE_CATEGORIES: SpendingCategory[] = [
   "subscriptions",
   "health",
   "shopping",
+  "pets",
+  "cannabis",
   "circles",
   "other",
 ];
