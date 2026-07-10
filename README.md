@@ -27,6 +27,26 @@ Re-running with an updated export is safe — rows dedupe by a stable hash, so
 only genuinely new transactions are added. The database lives at `data/finance.db`
 (override with the `FINANCE_DB_PATH` env var).
 
+## Real-time balances (SimpleFIN)
+
+Live account balances and ongoing transaction sync via SimpleFIN Bridge
+(read-only bank aggregation, ~$15/yr). Get a one-time **setup token** from
+[bridge.simplefin.org](https://bridge.simplefin.org) (My Account), then:
+
+```bash
+npm run link -- "<paste-setup-token>"
+```
+
+This claims the token into a durable access URL stored **locally** in
+`data/finance.db` (it never leaves your machine) and runs an initial
+365-day sync. After that, balances are live and you can `finance_sync` (or
+just ask Claude to sync) to pull new transactions — no more CSV exports
+needed for ongoing data. The CSV import stays useful for the historical
+backfill before your bank's sync window.
+
+You can also link from within Claude via the `finance_link_bank` tool, but
+the CLI keeps the token out of the chat transcript.
+
 ## Use it with Claude
 
 **Claude Desktop** — add to `claude_desktop_config.json`:
@@ -64,6 +84,10 @@ Then ask things like:
 | `finance_cash_flow_forecast` | N-day projection with low-point warning |
 | `finance_merchant_history` | Every charge from a merchant + summary |
 | `finance_debt_payoff_plan` | Avalanche/snowball simulation |
+| `finance_link_bank` | Connect a bank via a SimpleFIN setup token |
+| `finance_balances` | Live per-account balances + net worth |
+| `finance_sync` | Pull new transactions + refresh balances |
+| `finance_disconnect_bank` | Forget the SimpleFIN connection |
 
 ## Privacy
 

@@ -26,7 +26,17 @@ import {
   dataSpan,
   setMeta,
   getMeta,
+  upsertAccount,
+  getAccounts,
+  type StoredAccount,
 } from "./store/db.js";
+import {
+  claimSetupToken,
+  fetchSimplefin,
+  getAccessUrl,
+  setAccessUrl,
+  hasConnection,
+} from "./store/simplefin.js";
 import { detectSubscriptions, subscriptionTotals } from "./core/subscriptions.js";
 import { detectRecurringExternal } from "./core/planner.js";
 import { buildCashFlowProjection } from "./core/cashflow-calendar.js";
@@ -293,6 +303,130 @@ server.registerTool(
       return result(compareStrategies(input, monthly_budget) as unknown as Record<string, unknown>);
     }
     return result(simulatePayoff(input, monthly_budget, strategy) as unknown as Record<string, unknown>);
+  },
+);
+
+// ---- SimpleFIN: real-time balances + live transaction sync ----
+
+const DAY = 86400;
+
+/** Persist a SimpleFIN fetch: upsert balances, insert new transactions. */
+function persistSimplefin(accounts: StoredAccount[], txns: import("./store/db.js").StoredTxn[]) {
+  for (const a of accounts) upsertAccount(a);
+  const { inserted } = insertTransactions(txns);
+  return { accounts: accounts.length, newTransactions: inserted };
+}
+
+/** Net worth from cached account balances (credit/loan stored positive owed). */
+function netWorthView() {
+  const accts = getAccounts();
+  const assets = accts.filter((a) => !["credit", "loan"].includes(a.type)).reduce((s, a) => s + a.balance, 0);
+  const liabilities = accts.filter((a) => ["credit", "loan"].includes(a.type)).reduce((s, a) => s + a.balance, 0);
+  return {
+    accounts: accts.map((a) => ({
+      name: a.name, institution: a.institution, type: a.type,
+      balance: Math.round(a.balance * 100) / 100, currency: a.currency,
+      as_of: a.balance_date, last_synced_at: a.last_synced_at,
+    })),
+    assets: Math.round(assets * 100) / 100,
+    liabilities: Math.round(liabilities * 100) / 100,
+    net_worth: Math.round((assets - liabilities) * 100) / 100,
+  };
+}
+
+server.registerTool(
+  "finance_link_bank",
+  {
+    title: "Link Bank (SimpleFIN)",
+    description:
+      "Connect a bank via SimpleFIN Bridge for real-time balances and ongoing transaction sync. Get a one-time setup token from bridge.simplefin.org (My Account → generate a token) and pass it here. Claims the token into a durable access URL stored locally, then runs an initial 365-day sync. Idempotent transactions (dedupe by provider id). Args: setup_token. Returns account balances + import counts.",
+    inputSchema: { setup_token: z.string().min(1).describe("One-time SimpleFIN setup token (base64) from bridge.simplefin.org") },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+  },
+  async ({ setup_token }) => {
+    try {
+      const accessUrl = await claimSetupToken(setup_token);
+      setAccessUrl(accessUrl);
+      const since = Math.floor(Date.now() / 1000) - 365 * DAY;
+      const { accounts, txns, warnings } = await fetchSimplefin(accessUrl, since);
+      const counts = persistSimplefin(accounts, txns);
+      return result({ ok: true, ...counts, warnings, ...netWorthView() });
+    } catch (e) {
+      return errorResult(e instanceof Error ? e.message : String(e));
+    }
+  },
+);
+
+server.registerTool(
+  "finance_balances",
+  {
+    title: "Real-Time Balances",
+    description:
+      "Live per-account balances and net worth via SimpleFIN (fetched fresh on each call, then cached). Credit-card and loan balances are shown as positive amounts OWED and subtracted from net worth. If the live fetch fails, returns the last cached balances with a note. Requires finance_link_bank first. No args. Returns { accounts: [{name, institution, type, balance, currency, as_of}], assets, liabilities, net_worth, live }.",
+    inputSchema: {},
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+  },
+  async () => {
+    if (!hasConnection()) {
+      return result({ connected: false, hint: "No bank linked yet — run finance_link_bank with a SimpleFIN setup token from bridge.simplefin.org." });
+    }
+    // start-date = now → balances with minimal transaction payload
+    try {
+      const since = Math.floor(Date.now() / 1000) - DAY;
+      const { accounts, warnings } = await fetchSimplefin(getAccessUrl()!, since);
+      for (const a of accounts) upsertAccount(a);
+      return result({ live: true, warnings, ...netWorthView() });
+    } catch (e) {
+      return result({ live: false, error: e instanceof Error ? e.message : String(e), note: "Live fetch failed — showing last cached balances.", ...netWorthView() });
+    }
+  },
+);
+
+server.registerTool(
+  "finance_sync",
+  {
+    title: "Sync Bank (SimpleFIN)",
+    description:
+      "Pull new transactions and refresh balances from SimpleFIN. By default fetches from the day after the latest transaction already in the store (so it won't re-pull or double-count history from your CSV) — pass days_back to force a wider window (e.g. 365 for a full refresh). Transactions dedupe by provider id. Requires finance_link_bank first. Args: days_back (optional, 1-730). Returns { accounts, newTransactions, store_span }.",
+    inputSchema: { days_back: z.number().int().min(1).max(730).optional().describe("Override: fetch this many days back instead of since the last stored transaction") },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+  },
+  async ({ days_back }) => {
+    if (!hasConnection()) {
+      return errorResult("No bank linked yet — run finance_link_bank first.");
+    }
+    try {
+      let since: number;
+      if (days_back != null) {
+        since = Math.floor(Date.now() / 1000) - days_back * DAY;
+      } else {
+        const span = dataSpan();
+        since = span.max
+          ? Math.floor(new Date(span.max).getTime() / 1000) + DAY
+          : Math.floor(Date.now() / 1000) - 365 * DAY;
+      }
+      const { accounts, txns, warnings } = await fetchSimplefin(getAccessUrl()!, since);
+      const counts = persistSimplefin(accounts, txns);
+      const span = dataSpan();
+      return result({ ok: true, ...counts, warnings, store_span: { min: span.min, max: span.max, total: span.count } });
+    } catch (e) {
+      return errorResult(e instanceof Error ? e.message : String(e));
+    }
+  },
+);
+
+server.registerTool(
+  "finance_disconnect_bank",
+  {
+    title: "Disconnect Bank",
+    description:
+      "Forget the SimpleFIN connection (clears the stored access URL). Imported transactions and cached balances are kept. No args.",
+    inputSchema: {},
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
+  },
+  async () => {
+    setMeta("simplefin_access_url", "");
+    return result({ ok: true, disconnected: true });
   },
 );
 

@@ -57,6 +57,16 @@ export function getDb(dbPath: string = DEFAULT_DB_PATH): Database.Database {
     CREATE INDEX IF NOT EXISTS idx_txn_category ON transactions(category);
     CREATE INDEX IF NOT EXISTS idx_txn_merchant ON transactions(merchant_key);
     CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
+    CREATE TABLE IF NOT EXISTS accounts (
+      external_id TEXT PRIMARY KEY,     -- provider account id (e.g. SimpleFIN)
+      name TEXT NOT NULL,
+      institution TEXT NOT NULL DEFAULT '',
+      type TEXT NOT NULL DEFAULT 'checking',  -- checking|savings|credit|loan|investment
+      balance REAL NOT NULL DEFAULT 0,  -- credit/loan stored as positive amount OWED
+      currency TEXT NOT NULL DEFAULT 'USD',
+      balance_date TEXT,                -- YYYY-MM-DD of the balance
+      last_synced_at TEXT NOT NULL
+    );
   `);
   _db = db;
   return db;
@@ -235,4 +245,37 @@ export function getMeta(key: string): string | null {
     | { value: string }
     | undefined;
   return r?.value ?? null;
+}
+
+// ---- Accounts (balances) ----
+
+export interface StoredAccount {
+  external_id: string;
+  name: string;
+  institution: string;
+  type: string;
+  balance: number;
+  currency: string;
+  balance_date: string | null;
+  last_synced_at: string;
+}
+
+export function upsertAccount(a: StoredAccount): void {
+  getDb()
+    .prepare(
+      `INSERT INTO accounts
+        (external_id, name, institution, type, balance, currency, balance_date, last_synced_at)
+       VALUES (@external_id, @name, @institution, @type, @balance, @currency, @balance_date, @last_synced_at)
+       ON CONFLICT(external_id) DO UPDATE SET
+         name=excluded.name, institution=excluded.institution, type=excluded.type,
+         balance=excluded.balance, currency=excluded.currency,
+         balance_date=excluded.balance_date, last_synced_at=excluded.last_synced_at`,
+    )
+    .run(a);
+}
+
+export function getAccounts(): StoredAccount[] {
+  return getDb()
+    .prepare("SELECT * FROM accounts ORDER BY institution, name")
+    .all() as StoredAccount[];
 }
