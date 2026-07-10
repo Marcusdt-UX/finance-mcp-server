@@ -1,0 +1,9 @@
+node_modules/
+dist/
+*.tsbuildinfo
+
+# Local financial data — NEVER commit real transactions
+data/*.db
+data/*.db-*
+data/*.csv
+*.csv

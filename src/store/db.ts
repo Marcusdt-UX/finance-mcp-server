@@ -1,0 +1,238 @@
+// ============================================
+// Local SQLite store
+// ============================================
+// A single-file database of transactions (and a little metadata). Real
+// financial history never leaves the machine. Rows hydrate into the
+// core's ExternalTransaction shape so the ported planner logic runs
+// unchanged.
+
+import Database from "better-sqlite3";
+import { existsSync, mkdirSync } from "node:fs";
+import { dirname } from "node:path";
+import type { ExternalTransaction, SpendingCategory } from "../core/types.js";
+
+/** A stored transaction: the ExternalTransaction fields plus RM extras. */
+export interface StoredTxn extends ExternalTransaction {
+  account: string; // account name (e.g. "Freedom Unlimited")
+  institution: string; // institution (e.g. "Chase")
+  raw_description: string; // original bank descriptor, pre-normalization
+  merchant_key: string; // normalized merchant grouping key
+}
+
+export interface DateRange {
+  from?: string; // YYYY-MM-DD inclusive
+  to?: string; // YYYY-MM-DD inclusive
+}
+
+const DEFAULT_DB_PATH =
+  process.env.FINANCE_DB_PATH ??
+  new URL("../../data/finance.db", import.meta.url).pathname.replace(
+    /^\/([A-Za-z]:)/,
+    "$1",
+  );
+
+let _db: Database.Database | null = null;
+
+export function getDb(dbPath: string = DEFAULT_DB_PATH): Database.Database {
+  if (_db) return _db;
+  const dir = dirname(dbPath);
+  if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
+  const db = new Database(dbPath);
+  db.pragma("journal_mode = WAL");
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS transactions (
+      id TEXT PRIMARY KEY,
+      txn_date TEXT NOT NULL,          -- YYYY-MM-DD
+      amount REAL NOT NULL,            -- + inflow, - outflow
+      description TEXT NOT NULL,       -- cleaned display name
+      raw_description TEXT NOT NULL,   -- original bank descriptor
+      merchant_key TEXT NOT NULL,      -- normalized grouping key
+      category TEXT NOT NULL,
+      account TEXT NOT NULL DEFAULT '',
+      institution TEXT NOT NULL DEFAULT '',
+      is_recurring INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_txn_date ON transactions(txn_date);
+    CREATE INDEX IF NOT EXISTS idx_txn_category ON transactions(category);
+    CREATE INDEX IF NOT EXISTS idx_txn_merchant ON transactions(merchant_key);
+    CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
+  `);
+  _db = db;
+  return db;
+}
+
+function rowToTxn(r: any): StoredTxn {
+  return {
+    id: r.id,
+    account_id: r.account,
+    user_id: "local",
+    amount: r.amount,
+    description: r.description,
+    raw_description: r.raw_description,
+    merchant_key: r.merchant_key,
+    category: r.category as SpendingCategory,
+    is_recurring: !!r.is_recurring,
+    txn_date: r.txn_date,
+    account: r.account,
+    institution: r.institution,
+    created_at: r.created_at,
+  };
+}
+
+export function insertTransactions(rows: StoredTxn[]): {
+  inserted: number;
+  skipped: number;
+} {
+  const db = getDb();
+  const stmt = db.prepare(`
+    INSERT OR IGNORE INTO transactions
+      (id, txn_date, amount, description, raw_description, merchant_key,
+       category, account, institution, is_recurring, created_at)
+    VALUES
+      (@id, @txn_date, @amount, @description, @raw_description, @merchant_key,
+       @category, @account, @institution, @is_recurring, @created_at)
+  `);
+  let inserted = 0;
+  const tx = db.transaction((items: StoredTxn[]) => {
+    for (const t of items) {
+      const info = stmt.run({
+        id: t.id,
+        txn_date: t.txn_date,
+        amount: t.amount,
+        description: t.description,
+        raw_description: t.raw_description,
+        merchant_key: t.merchant_key,
+        category: t.category,
+        account: t.account,
+        institution: t.institution,
+        is_recurring: t.is_recurring ? 1 : 0,
+        created_at: t.created_at,
+      });
+      inserted += info.changes;
+    }
+  });
+  tx(rows);
+  return { inserted, skipped: rows.length - inserted };
+}
+
+export interface TxnQuery extends DateRange {
+  category?: SpendingCategory;
+  merchant?: string; // substring match on description/raw/merchant_key
+  minAmount?: number; // by absolute value
+  maxAmount?: number;
+  flow?: "in" | "out" | "all";
+  limit?: number;
+  offset?: number;
+}
+
+export function queryTransactions(q: TxnQuery = {}): {
+  total: number;
+  rows: StoredTxn[];
+} {
+  const db = getDb();
+  const where: string[] = [];
+  const params: Record<string, unknown> = {};
+  if (q.from) {
+    where.push("txn_date >= @from");
+    params.from = q.from;
+  }
+  if (q.to) {
+    where.push("txn_date <= @to");
+    params.to = q.to;
+  }
+  if (q.category) {
+    where.push("category = @category");
+    params.category = q.category;
+  }
+  if (q.merchant) {
+    where.push(
+      "(LOWER(description) LIKE @m OR LOWER(raw_description) LIKE @m OR merchant_key LIKE @m)",
+    );
+    params.m = `%${q.merchant.toLowerCase()}%`;
+  }
+  if (q.minAmount != null) {
+    where.push("ABS(amount) >= @minAmount");
+    params.minAmount = q.minAmount;
+  }
+  if (q.maxAmount != null) {
+    where.push("ABS(amount) <= @maxAmount");
+    params.maxAmount = q.maxAmount;
+  }
+  if (q.flow === "in") where.push("amount > 0");
+  if (q.flow === "out") where.push("amount < 0");
+
+  const whereSql = where.length ? `WHERE ${where.join(" AND ")}` : "";
+  const total = (
+    db
+      .prepare(`SELECT COUNT(*) AS n FROM transactions ${whereSql}`)
+      .get(params) as { n: number }
+  ).n;
+
+  const limit = Math.min(q.limit ?? 100, 1000);
+  const offset = q.offset ?? 0;
+  const rows = db
+    .prepare(
+      `SELECT * FROM transactions ${whereSql} ORDER BY txn_date DESC, rowid DESC LIMIT @limit OFFSET @offset`,
+    )
+    .all({ ...params, limit, offset }) as any[];
+  return { total, rows: rows.map(rowToTxn) };
+}
+
+/** All transactions in range as core ExternalTransaction[] (for analytics). */
+export function allTransactions(range: DateRange = {}): StoredTxn[] {
+  return queryTransactions({ ...range, limit: 1000000 }).rows;
+}
+
+export function categoryTotals(
+  range: DateRange = {},
+): { category: string; inflow: number; outflow: number; count: number }[] {
+  const db = getDb();
+  const where: string[] = [];
+  const params: Record<string, unknown> = {};
+  if (range.from) {
+    where.push("txn_date >= @from");
+    params.from = range.from;
+  }
+  if (range.to) {
+    where.push("txn_date <= @to");
+    params.to = range.to;
+  }
+  const whereSql = where.length ? `WHERE ${where.join(" AND ")}` : "";
+  return db
+    .prepare(
+      `SELECT category,
+              SUM(CASE WHEN amount > 0 THEN amount ELSE 0 END) AS inflow,
+              SUM(CASE WHEN amount < 0 THEN -amount ELSE 0 END) AS outflow,
+              COUNT(*) AS count
+       FROM transactions ${whereSql}
+       GROUP BY category
+       ORDER BY outflow DESC`,
+    )
+    .all(params) as any[];
+}
+
+export function dataSpan(): { min: string; max: string; count: number } {
+  const db = getDb();
+  const r = db
+    .prepare(
+      "SELECT MIN(txn_date) AS min, MAX(txn_date) AS max, COUNT(*) AS count FROM transactions",
+    )
+    .get() as any;
+  return { min: r.min ?? "", max: r.max ?? "", count: r.count ?? 0 };
+}
+
+export function setMeta(key: string, value: string): void {
+  getDb()
+    .prepare(
+      "INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+    )
+    .run(key, value);
+}
+
+export function getMeta(key: string): string | null {
+  const r = getDb().prepare("SELECT value FROM meta WHERE key = ?").get(key) as
+    | { value: string }
+    | undefined;
+  return r?.value ?? null;
+}
