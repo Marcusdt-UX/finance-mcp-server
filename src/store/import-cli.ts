@@ -4,7 +4,7 @@
 // Usage: npm run import -- "C:/path/to/rocket-money-export.csv"
 
 import { parseRocketMoneyFile } from "./import-rocketmoney.js";
-import { insertTransactions, setMeta, dataSpan } from "./db.js";
+import { insertTransactions, setMeta, dataSpan, applyRulesToRows } from "./db.js";
 
 const path = process.argv[2];
 if (!path) {
@@ -13,6 +13,7 @@ if (!path) {
 }
 
 const result = parseRocketMoneyFile(path);
+applyRulesToRows(result.rows);
 const { inserted, skipped } = insertTransactions(result.rows);
 setMeta("last_import_at", new Date().toISOString());
 setMeta("last_import_file", path);

@@ -103,6 +103,18 @@ Then ask things like:
 | `finance_balances` | Live per-account balances + net worth |
 | `finance_sync` | Pull new transactions + refresh balances |
 | `finance_disconnect_bank` | Forget the SimpleFIN connection |
+| `finance_add_category_rule` | Map a merchant substring → category (recategorizes matches) |
+| `finance_list_category_rules` | List rules + re-apply them across the store |
+| `finance_remove_category_rule` | Delete a rule |
+
+## Fixing miscategorized transactions
+
+CSV history carries Rocket Money's own categories, but transactions synced
+live from SimpleFIN only have raw bank descriptors, so many land in
+**other**. Fix them with rules — just tell Claude, e.g. *"categorize
+anything from Menards as shopping."* Each rule matches a case-insensitive
+substring against the merchant name / descriptor, recategorizes all matches
+immediately (past and future), and sticks for every later import/sync.
 
 ## Privacy
 

@@ -28,6 +28,11 @@ import {
   getMeta,
   upsertAccount,
   getAccounts,
+  addCategoryRule,
+  listCategoryRules,
+  removeCategoryRule,
+  applyRulesToRows,
+  recategorizeAll,
   type StoredAccount,
 } from "./store/db.js";
 import {
@@ -83,6 +88,7 @@ server.registerTool(
   async ({ path }) => {
     try {
       const r = parseRocketMoneyFile(path);
+      applyRulesToRows(r.rows);
       const { inserted, skipped } = insertTransactions(r.rows);
       setMeta("last_import_at", new Date().toISOString());
       const span = dataSpan();
@@ -316,6 +322,7 @@ const DAY = 86400;
 /** Persist a SimpleFIN fetch: upsert balances, insert new transactions. */
 function persistSimplefin(accounts: StoredAccount[], txns: import("./store/db.js").StoredTxn[]) {
   for (const a of accounts) upsertAccount(a);
+  applyRulesToRows(txns); // honor merchant→category rules on incoming data
   const { inserted } = insertTransactions(txns);
   return { accounts: accounts.length, newTransactions: inserted };
 }
@@ -430,6 +437,59 @@ server.registerTool(
   async () => {
     setMeta("simplefin_access_url", "");
     return result({ ok: true, disconnected: true });
+  },
+);
+
+// ---- Category rules (fix "other"-heavy descriptors) ----
+
+server.registerTool(
+  "finance_add_category_rule",
+  {
+    title: "Add Category Rule",
+    description:
+      "Create a rule that assigns a category to any transaction whose merchant name or bank descriptor contains a given substring — and immediately recategorize all matching transactions (past and future imports/syncs honor it too). Use this to clean up transactions stuck in 'other'. Match is case-insensitive. Args: match (substring, e.g. 'menards'), category. Returns how many transactions were recategorized. Example: {match:'robinhood', category:'transfers'}.",
+    inputSchema: {
+      match: z.string().min(2).describe("Substring to match on merchant name / descriptor (case-insensitive)"),
+      category: z.enum(SPENDING_CATEGORIES as [string, ...string[]]).describe("Category to assign to matches"),
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
+  async ({ match, category }) => {
+    try {
+      const r = addCategoryRule(match, category as SpendingCategory);
+      return result({ ok: true, rule: { match: r.match, category }, recategorized: r.recategorized });
+    } catch (e) {
+      return errorResult(e instanceof Error ? e.message : String(e));
+    }
+  },
+);
+
+server.registerTool(
+  "finance_list_category_rules",
+  {
+    title: "List Category Rules",
+    description:
+      "List all merchant→category rules (most specific first) and re-apply them across the whole store, returning how many transactions changed. Call after editing rules to resync. No args.",
+    inputSchema: {},
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
+  async () => {
+    const recategorized = recategorizeAll();
+    return result({ rules: listCategoryRules(), count: listCategoryRules().length, recategorized });
+  },
+);
+
+server.registerTool(
+  "finance_remove_category_rule",
+  {
+    title: "Remove Category Rule",
+    description:
+      "Delete a category rule by its exact match string. Transactions it already recategorized keep their current category (rules don't store the original). Args: match. Returns whether a rule was removed.",
+    inputSchema: { match: z.string().min(1).describe("The exact match string of the rule to remove") },
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
+  },
+  async ({ match }) => {
+    return result({ ok: true, removed: removeCategoryRule(match) });
   },
 );
 

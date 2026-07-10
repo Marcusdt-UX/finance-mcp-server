@@ -7,7 +7,7 @@
 // finance.db meta table — it never leaves your machine.
 
 import { claimSetupToken, fetchSimplefin, setAccessUrl } from "./simplefin.js";
-import { upsertAccount, insertTransactions, dataSpan } from "./db.js";
+import { upsertAccount, insertTransactions, dataSpan, applyRulesToRows } from "./db.js";
 
 const token = process.argv[2];
 if (!token) {
@@ -22,6 +22,7 @@ console.log("Linked ✓ — access URL stored locally.");
 const since = Math.floor(Date.now() / 1000) - 365 * 86400;
 const { accounts, txns, warnings } = await fetchSimplefin(accessUrl, since);
 for (const a of accounts) upsertAccount(a);
+applyRulesToRows(txns);
 const { inserted } = insertTransactions(txns);
 
 console.log(`\nAccounts (${accounts.length}):`);

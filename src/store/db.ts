@@ -57,6 +57,11 @@ export function getDb(dbPath: string = DEFAULT_DB_PATH): Database.Database {
     CREATE INDEX IF NOT EXISTS idx_txn_category ON transactions(category);
     CREATE INDEX IF NOT EXISTS idx_txn_merchant ON transactions(merchant_key);
     CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
+    CREATE TABLE IF NOT EXISTS category_rules (
+      match TEXT PRIMARY KEY,          -- lowercased substring matched on desc/raw/merchant
+      category TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    );
     CREATE TABLE IF NOT EXISTS accounts (
       external_id TEXT PRIMARY KEY,     -- provider account id (e.g. SimpleFIN)
       name TEXT NOT NULL,
@@ -278,4 +283,89 @@ export function getAccounts(): StoredAccount[] {
   return getDb()
     .prepare("SELECT * FROM accounts ORDER BY institution, name")
     .all() as StoredAccount[];
+}
+
+// ---- Category rules (merchant → category overrides) ----
+
+export interface CategoryRule {
+  match: string; // lowercased substring
+  category: SpendingCategory;
+  created_at: string;
+}
+
+export function listCategoryRules(): CategoryRule[] {
+  // Longer matches first so more specific rules win when several apply.
+  return getDb()
+    .prepare("SELECT * FROM category_rules ORDER BY LENGTH(match) DESC, match")
+    .all() as CategoryRule[];
+}
+
+/** Add/replace a rule and immediately recategorize matching transactions. */
+export function addCategoryRule(
+  matchRaw: string,
+  category: SpendingCategory,
+): { match: string; recategorized: number } {
+  const match = matchRaw.trim().toLowerCase();
+  if (!match) throw new Error("Rule match text is empty");
+  const db = getDb();
+  db.prepare(
+    `INSERT INTO category_rules (match, category, created_at)
+     VALUES (?, ?, ?)
+     ON CONFLICT(match) DO UPDATE SET category = excluded.category`,
+  ).run(match, category, new Date().toISOString());
+  const like = `%${match}%`;
+  const info = db
+    .prepare(
+      `UPDATE transactions SET category = @category
+       WHERE lower(description) LIKE @like
+          OR lower(raw_description) LIKE @like
+          OR merchant_key LIKE @like`,
+    )
+    .run({ category, like });
+  return { match, recategorized: info.changes };
+}
+
+export function removeCategoryRule(matchRaw: string): boolean {
+  const info = getDb()
+    .prepare("DELETE FROM category_rules WHERE match = ?")
+    .run(matchRaw.trim().toLowerCase());
+  return info.changes > 0;
+}
+
+/** Override a row's category if any rule matches (used at import/sync time). */
+export function applyRulesToRows(rows: StoredTxn[]): number {
+  const rules = listCategoryRules();
+  if (rules.length === 0) return 0;
+  let changed = 0;
+  for (const row of rows) {
+    const hay = `${row.description} ${row.raw_description} ${row.merchant_key}`.toLowerCase();
+    const hit = rules.find((r) => hay.includes(r.match));
+    if (hit && row.category !== hit.category) {
+      row.category = hit.category;
+      changed += 1;
+    }
+  }
+  return changed;
+}
+
+/** Re-apply every rule across the whole store (after editing rules). */
+export function recategorizeAll(): number {
+  const db = getDb();
+  const rules = listCategoryRules();
+  let total = 0;
+  const tx = db.transaction(() => {
+    for (const r of rules) {
+      const like = `%${r.match}%`;
+      const info = db
+        .prepare(
+          `UPDATE transactions SET category = @category
+           WHERE (lower(description) LIKE @like OR lower(raw_description) LIKE @like OR merchant_key LIKE @like)
+             AND category != @category`,
+        )
+        .run({ category: r.category, like });
+      total += info.changes;
+    }
+  });
+  tx();
+  return total;
 }
