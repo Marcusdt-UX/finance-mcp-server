@@ -13,6 +13,7 @@
     "dev": "tsx watch src/index.ts",
     "import": "tsx src/store/import-cli.ts",
     "link": "tsx src/store/link-cli.ts",
+    "hud": "tsx src/hud/server.ts",
     "clean": "rm -rf dist"
   },
   "engines": {

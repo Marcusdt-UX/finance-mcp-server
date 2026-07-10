@@ -47,6 +47,21 @@ backfill before your bank's sync window.
 You can also link from within Claude via the `finance_link_bank` tool, but
 the CLI keeps the token out of the chat transcript.
 
+## Local HUD (dashboard)
+
+A glanceable dashboard that reads `finance.db` fresh on every load — net
+worth + account balances, this month's spending by category, subscriptions
+with price-hike flags, and a 30-day cash-flow sparkline with the low point
+marked. Fully offline (no CDN, no external calls); localhost only.
+
+```bash
+npm run hud       # → http://localhost:4321  (Ctrl+C to stop)
+```
+
+Leave it running and bookmark it; it self-refreshes every 2 minutes and
+re-reads the DB, so once your bank is linked the balances stay current.
+Override the port with `HUD_PORT`.
+
 ## Use it with Claude
 
 **Claude Desktop** — add to `claude_desktop_config.json`:
