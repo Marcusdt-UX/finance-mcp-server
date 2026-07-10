@@ -28,7 +28,7 @@ const CATEGORY_RULES: { match: string[]; category: SpendingCategory }[] = [
   { match: ["utilit", "internet", "phone", "electric", "gas & electric", "water", "cable"], category: "utilities" },
   { match: ["grocer", "supermarket"], category: "groceries" },
   { match: ["restaurant", "dining", "coffee", "fast food", "bars", "food & drink"], category: "dining" },
-  { match: ["gas", "fuel", "auto", "car", "transit", "rideshare", "uber", "lyft", "parking", "transport"], category: "transport" },
+  { match: ["gas", "fuel", "auto", "vehicle", "transit", "rideshare", "uber", "lyft", "parking", "transport"], category: "transport" },
   { match: ["entertain", "movie", "music", "games", "hobbies"], category: "entertainment" },
   { match: ["subscription", "streaming", "software"], category: "subscriptions" },
   { match: ["health", "medical", "pharmacy", "doctor", "dental", "fitness", "gym"], category: "health" },
@@ -38,11 +38,18 @@ const CATEGORY_RULES: { match: string[]; category: SpendingCategory }[] = [
 
 const INCOME_HINTS = ["paycheck", "income", "interest", "dividend", "deposit", "refund", "reimburse"];
 
+/** Keyword matches at a word start (so "car" won't match "card", but
+ *  stems like "utilit" still match "utilities"). */
+function wordStartMatch(haystack: string, keyword: string): boolean {
+  const esc = keyword.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(`\\b${esc}`).test(haystack);
+}
+
 function mapCategory(rmCategory: string): SpendingCategory {
   const c = (rmCategory || "").toLowerCase().trim();
   if (!c) return "other";
   for (const rule of CATEGORY_RULES) {
-    if (rule.match.some((k) => c.includes(k))) return rule.category;
+    if (rule.match.some((k) => wordStartMatch(c, k))) return rule.category;
   }
   return "other";
 }
@@ -92,12 +99,30 @@ export function parseRocketMoneyCsv(csv: string): ImportResult {
   const warnings: string[] = [];
   const now = new Date().toISOString();
 
-  // First pass: detect whether the file uses signed amounts at all.
+  // First pass: raw amounts + mapped categories.
   const rawAmounts = records.map((r) =>
     parseFloat(pick(r, ["Amount", "amount"]).replace(/[$,]/g, "")),
   );
+  const rowCategories = records.map((r) => mapCategory(pick(r, ["Category", "category"])));
   const hasNegatives = rawAmounts.some((a) => a < 0);
-  if (!hasNegatives && records.length > 0) {
+
+  // Detect sign convention. Rocket Money commonly exports "expense-positive":
+  // purchases are POSITIVE and income/inflows NEGATIVE. Our store uses the
+  // opposite (positive = inflow). Detect by the sign of income-category rows
+  // — if they're predominantly negative, the file is expense-positive and we
+  // invert every amount so income ends up positive and spending negative.
+  const incomeAmts = rawAmounts.filter(
+    (a, i) => rowCategories[i] === "income" && !isNaN(a),
+  );
+  const negIncome = incomeAmts.filter((a) => a < 0).length;
+  const expensePositive =
+    incomeAmts.length >= 3 && negIncome > incomeAmts.length / 2;
+
+  if (expensePositive) {
+    warnings.push(
+      "Detected Rocket Money's expense-positive convention (income rows are negative) — inverted all signs so inflow is positive and spending negative.",
+    );
+  } else if (!hasNegatives && records.length > 0) {
     warnings.push(
       "No negative amounts found — treating the file as unsigned and inferring outflow/inflow from category (income-like categories = inflow, everything else = outflow). Verify a few rows.",
     );
@@ -105,6 +130,11 @@ export function parseRocketMoneyCsv(csv: string): ImportResult {
 
   const rows: StoredTxn[] = [];
   let skippedNoDate = 0;
+  // Occurrence counter per (date|amount|desc|account) so genuinely
+  // identical same-day charges get distinct stable ids (1st, 2nd, …)
+  // instead of collapsing — while a re-import of the same file still
+  // reproduces the same ids and dedupes.
+  const seen = new Map<string, number>();
   for (let i = 0; i < records.length; i++) {
     const r = records[i];
     const txn_date = normalizeDate(pick(r, ["Date", "date", "Original Date"]));
@@ -113,7 +143,7 @@ export function parseRocketMoneyCsv(csv: string): ImportResult {
       continue;
     }
     const rmCategory = pick(r, ["Category", "category"]);
-    const category = mapCategory(rmCategory);
+    const category = rowCategories[i];
 
     // Prefer the friendly Name; fall back to Description for the raw descriptor
     const name = pick(r, ["Name", "Custom Name", "Merchant"]);
@@ -123,7 +153,10 @@ export function parseRocketMoneyCsv(csv: string): ImportResult {
 
     let amount = rawAmounts[i];
     if (isNaN(amount)) continue;
-    if (!hasNegatives) {
+    if (expensePositive) {
+      // Flip to our convention (inflow positive, outflow negative)
+      amount = -amount;
+    } else if (!hasNegatives) {
       // Unsigned file: income-ish categories are inflow, rest outflow
       const isInflow = INCOME_HINTS.some((k) =>
         rmCategory.toLowerCase().includes(k),
@@ -135,8 +168,12 @@ export function parseRocketMoneyCsv(csv: string): ImportResult {
     const institution = pick(r, ["Institution Name", "Institution"]);
     const mkey = merchantKey(rawDescription || description || "unknown");
 
+    const dupeKey = [txn_date, amount.toFixed(2), rawDescription, account].join("|");
+    const occurrence = seen.get(dupeKey) ?? 0;
+    seen.set(dupeKey, occurrence + 1);
+
     rows.push({
-      id: stableId([txn_date, amount.toFixed(2), rawDescription, account]),
+      id: stableId([txn_date, amount.toFixed(2), rawDescription, account, occurrence]),
       account_id: account,
       user_id: "local",
       amount,
