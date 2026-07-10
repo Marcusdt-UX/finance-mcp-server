@@ -116,10 +116,13 @@ server.registerTool(
     if (span.count === 0) {
       return result({ empty: true, hint: "No data yet — run finance_import_csv with your Rocket Money export first." });
     }
+    const accts = getAccounts();
     return result({
       transactions: span.count,
       span: { from: span.min, to: span.max },
       last_import_at: getMeta("last_import_at"),
+      bank_linked: hasConnection(),
+      ...(accts.length > 0 ? { balances: netWorthView() } : {}),
       by_category: categoryTotals(),
     });
   },
