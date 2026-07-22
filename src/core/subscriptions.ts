@@ -85,6 +85,11 @@ function daysUntil(dateStr: string): number {
   return Math.round((due.getTime() - now.getTime()) / DAY_MS);
 }
 
+/** Days elapsed since a past date (negative if the date is in the future). */
+function daysSince(dateStr: string): number {
+  return -daysUntil(dateStr);
+}
+
 function cadenceFromGap(medianGapDays: number): SubscriptionCadence | null {
   if (medianGapDays >= 5 && medianGapDays <= 9) return "weekly";
   if (medianGapDays >= 12 && medianGapDays <= 17) return "biweekly";
@@ -211,6 +216,13 @@ export function detectSubscriptions(
     if (!categorySub && !cadenceSub && !tightCadenceSub) continue;
 
     const cadence: SubscriptionCadence = gapCadence ?? "monthly";
+
+    // Recency guard: a series that hasn't charged in ~2 full cycles is
+    // cancelled/lapsed, not an active subscription. Without this, a
+    // service last billed months ago keeps inflating the monthly total
+    // (and gets projected into cash-flow forecasts forever).
+    const staleAfterDays = gapDaysFor(cadence) * 2 + 5; // small grace for billing drift
+    if (daysSince(latest.txn_date) > staleAfterDays) continue;
 
     // Price hike: latest charge vs the median of the charges before it
     const lastAmount = Math.abs(latest.amount);

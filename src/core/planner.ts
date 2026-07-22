@@ -368,6 +368,12 @@ export function detectRecurringExternal(
     const latest = sorted[sorted.length - 1];
     const frequency = (gapsRegular && gapFrequency) || "monthly";
 
+    // Recency guard: a bill that stopped months ago (a cancelled service,
+    // a lease that ended) must not keep projecting into the forecast.
+    const periodDays =
+      frequency === "weekly" ? 7 : frequency === "biweekly" ? 14 : 30;
+    if (-daysUntil(latest.txn_date) > periodDays * 2 + 5) continue;
+
     // Next expected: one observed interval after the latest occurrence
     const next = parseDateLocal(latest.txn_date);
     if (frequency === "monthly") {

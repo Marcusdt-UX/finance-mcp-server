@@ -95,11 +95,62 @@ function rowToTxn(r: any): StoredTxn {
   };
 }
 
+/**
+ * Identity of a real-world transaction, independent of which source
+ * reported it. CSV rows and SimpleFIN rows describe the same events but
+ * carry different ids (content hash vs `sf:ACT-…`), so id alone can't
+ * dedupe across sources.
+ */
+export function contentKey(t: {
+  txn_date: string;
+  amount: number;
+  raw_description: string;
+}): string {
+  return `${t.txn_date}|${t.amount.toFixed(2)}|${(t.raw_description || "").trim().toLowerCase()}`;
+}
+
+/**
+ * Insert transactions, reconciling against what's already stored.
+ *
+ * Multiset semantics: for each distinct real-world transaction, the store
+ * should end up holding max(existing, incoming) rows — never the sum. That
+ * dedupes the same event arriving from both the CSV and SimpleFIN, while
+ * still preserving genuinely repeated charges (two identical same-day
+ * purchases in one source stay two rows).
+ */
 export function insertTransactions(rows: StoredTxn[]): {
   inserted: number;
   skipped: number;
 } {
   const db = getDb();
+  const countStmt = db.prepare(
+    `SELECT COUNT(*) n FROM transactions
+     WHERE txn_date = ? AND ROUND(amount, 2) = ? AND LOWER(TRIM(raw_description)) = ?`,
+  );
+
+  // Group the incoming batch by real-world identity
+  const batches = new Map<string, StoredTxn[]>();
+  for (const t of rows) {
+    const k = contentKey(t);
+    const list = batches.get(k) ?? [];
+    list.push(t);
+    batches.set(k, list);
+  }
+
+  // Keep only the shortfall per group: incoming beyond what's already stored
+  const toInsert: StoredTxn[] = [];
+  for (const [, group] of batches) {
+    const sample = group[0];
+    const existing = (
+      countStmt.get(
+        sample.txn_date,
+        Number(sample.amount.toFixed(2)),
+        (sample.raw_description || "").trim().toLowerCase(),
+      ) as { n: number }
+    ).n;
+    if (group.length > existing) toInsert.push(...group.slice(existing));
+  }
+
   const stmt = db.prepare(`
     INSERT OR IGNORE INTO transactions
       (id, txn_date, amount, description, raw_description, merchant_key,
@@ -127,8 +178,56 @@ export function insertTransactions(rows: StoredTxn[]): {
       inserted += info.changes;
     }
   });
-  tx(rows);
+  tx(toInsert);
   return { inserted, skipped: rows.length - inserted };
+}
+
+/**
+ * One-time repair: remove rows duplicated because the CSV import and the
+ * SimpleFIN sync both recorded the same events under different id schemes.
+ *
+ * For each real-world transaction the true count is max(csv_rows, sf_rows)
+ * — each source independently observed the real events, so the larger of
+ * the two is the honest number. Excess rows are dropped, preferring to keep
+ * the SimpleFIN row (its provider id keeps future syncs idempotent).
+ */
+export function dedupeAcrossSources(): { removed: number; groups: number } {
+  const db = getDb();
+  const groups = db
+    .prepare(
+      `SELECT txn_date, ROUND(amount,2) amt, LOWER(TRIM(raw_description)) rd, COUNT(*) n
+       FROM transactions
+       GROUP BY txn_date, amt, rd
+       HAVING n > 1`,
+    )
+    .all() as { txn_date: string; amt: number; rd: string; n: number }[];
+
+  let removed = 0;
+  let touched = 0;
+  const tx = db.transaction(() => {
+    for (const g of groups) {
+      const rows = db
+        .prepare(
+          `SELECT id FROM transactions
+           WHERE txn_date = ? AND ROUND(amount,2) = ? AND LOWER(TRIM(raw_description)) = ?
+           ORDER BY (CASE WHEN id LIKE 'sf:%' THEN 0 ELSE 1 END), rowid`,
+        )
+        .all(g.txn_date, g.amt, g.rd) as { id: string }[];
+      const sf = rows.filter((r) => r.id.startsWith("sf:")).length;
+      const csv = rows.length - sf;
+      const keep = Math.max(sf, csv, 1); // honest count = larger source's view
+      if (rows.length <= keep) continue;
+      // rows are ordered sf-first, so slicing past `keep` drops CSV copies
+      const del = db.prepare("DELETE FROM transactions WHERE id = ?");
+      for (const r of rows.slice(keep)) {
+        del.run(r.id);
+        removed += 1;
+      }
+      touched += 1;
+    }
+  });
+  tx();
+  return { removed, groups: touched };
 }
 
 export interface TxnQuery extends DateRange {

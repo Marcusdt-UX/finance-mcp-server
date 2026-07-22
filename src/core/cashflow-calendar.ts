@@ -115,13 +115,19 @@ export function detectRecurringIncome(
     // 2+ distinct months (classic monthly paycheck).
     if (!gapsRegular && months.size < 2) continue;
 
-    const amounts = sorted.map((t) => t.amount).sort((a, b) => a - b);
-    const medAmount = amounts[Math.floor(amounts.length / 2)];
+    // Judge stability on the RECENT run, not all history, and tolerate a
+    // minority of odd amounts. A single outlier paycheck (bonus, partial
+    // period, a raise two years ago) must not disqualify a live income
+    // stream — requiring EVERY historical amount within 25% silently
+    // dropped real paychecks from the forecast.
+    const recent = sorted.slice(-6);
+    const recentAmounts = recent.map((t) => t.amount).sort((a, b) => a - b);
+    const medAmount = recentAmounts[Math.floor(recentAmounts.length / 2)];
     if (medAmount <= 0) continue;
-    const stable = sorted.every(
+    const withinTolerance = recent.filter(
       (t) => Math.abs(t.amount - medAmount) / medAmount <= 0.25,
-    );
-    if (!stable) continue;
+    ).length;
+    if (withinTolerance < Math.ceil(recent.length * 0.7)) continue;
 
     const frequency = (gapsRegular && gapFrequency) || "monthly";
     const latest = sorted[sorted.length - 1];
@@ -130,6 +136,15 @@ export function detectRecurringIncome(
       frequency === "monthly"
         ? addMonths(last, 1)
         : addDays(last, frequency === "weekly" ? 7 : 14);
+
+    // Recency guard: an income stream that stopped months ago (a former
+    // job, a one-off pair of advances) must not be projected forward as
+    // if it were still arriving.
+    const periodDays = frequency === "weekly" ? 7 : frequency === "biweekly" ? 14 : 30;
+    const daysSinceLast = Math.round(
+      (Date.now() - last.getTime()) / 86_400_000,
+    );
+    if (daysSinceLast > periodDays * 2 + 5) continue;
 
     items.push({
       label: latest.description,
