@@ -3,6 +3,8 @@
   "version": "0.1.0",
   "description": "Personal finance tracker as an MCP server — query your transactions, subscriptions, cash flow, and debt payoff through Claude. Ingests a Rocket Money CSV into a local SQLite store.",
   "type": "module",
+  "license": "MIT",
+  "author": "Marcus Thomas (https://marcusdthomas.com)",
   "main": "dist/index.js",
   "bin": {
     "finance-mcp-server": "dist/index.js"

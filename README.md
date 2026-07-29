@@ -5,8 +5,15 @@ into a local SQLite database and ask Claude about it — spending, subscriptions
 cash flow, merchant history, debt payoff. Everything stays on your machine;
 the only thing that leaves is the answer to a question you asked.
 
-The analytics engine in `src/core/` is ported verbatim from the anke app
-(pure, dependency-free TypeScript), so a future app can share the same core.
+![Finance HUD dashboard (synthetic demo data)](docs/hud.png)
+
+*The bundled HUD (`npm run hud`) rendering a synthetic demo dataset — net worth,
+per-account balances, category spending, subscription price-hike flags, and a
+30-day cash-flow projection with the low point marked.*
+
+The analytics engine in `src/core/` is pure, dependency-free TypeScript,
+kept separate from the MCP and storage layers so a future app can share
+the same core.
 
 ## Setup
 
@@ -71,14 +78,14 @@ Override the port with `HUD_PORT`.
   "mcpServers": {
     "finance": {
       "command": "node",
-      "args": ["C:/Users/marcu/Projects/Code/personal/finance-mcp-server/dist/index.js"],
-      "env": { "FINANCE_DB_PATH": "C:/Users/marcu/Projects/Code/personal/finance-mcp-server/data/finance.db" }
+      "args": ["/absolute/path/to/finance-mcp-server/dist/index.js"],
+      "env": { "FINANCE_DB_PATH": "/absolute/path/to/finance-mcp-server/data/finance.db" }
     }
   }
 }
 ```
 
-**Claude Code** — `claude mcp add finance -- node C:/Users/marcu/Projects/Code/personal/finance-mcp-server/dist/index.js`
+**Claude Code** — `claude mcp add finance -- node /absolute/path/to/finance-mcp-server/dist/index.js`
 
 Then ask things like:
 - "What did I spend on gas last quarter?"
@@ -120,4 +127,8 @@ immediately (past and future), and sticks for every later import/sync.
 
 `data/` and all `*.csv` files are gitignored. Real transaction history is never
 committed and never sent anywhere except when you ask Claude a question that
-requires reading it.
+requires reading it. The screenshot above is generated from synthetic data.
+
+## License
+
+MIT
