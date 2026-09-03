@@ -10,3 +10,7 @@ data/*.csv
 
 # Personal budget one-pager (contains income/bill amounts)
 month-structure.md
+
+# Built MCPB bundle + its staging dir
+*.mcpb
+/build/

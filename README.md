@@ -71,7 +71,29 @@ Override the port with `HUD_PORT`.
 
 ## Use it with Claude
 
-**Claude Desktop** — add to `claude_desktop_config.json`:
+**Claude Desktop, one-click (`.mcpb`)** — the easiest path. Grab
+`finance-mcp.mcpb` from the [latest release](../../releases/latest) (or build it
+yourself, below), then drag it onto **Settings → Extensions** in Claude Desktop.
+It'll ask for a **Database file path** — leave the default for a fresh store, or
+point it at an existing `finance.db` to reuse that data. The bundle is
+self-contained (bundled Node deps incl. the native SQLite binary) and, being
+compiled, is **win32-x64 only** for now; on other platforms use the manual
+config below after `npm install && npm run build`.
+
+**Build the `.mcpb` yourself:**
+
+```bash
+npm install && npm run build
+npm i -g @anthropic-ai/mcpb   # the official packer
+npm prune --omit=dev          # ship prod deps only (do this in a copy, or re-`npm install` after)
+mcpb pack . finance-mcp.mcpb
+```
+
+`manifest.json` at the repo root defines the bundle. It ships **no data** — the
+SQLite file (and the SimpleFIN credential inside it) always lives at the external
+path you configure, never in the bundle.
+
+**Claude Desktop, manual** — add to `claude_desktop_config.json`:
 
 ```json
 {
