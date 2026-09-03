@@ -15,6 +15,35 @@ import { getMeta, setMeta, type StoredAccount, type StoredTxn } from "./db.js";
 
 const ACCESS_URL_KEY = "simplefin_access_url";
 
+// A stalled bank (e.g. one connection stuck on "auth required") must not hang
+// the whole request until Claude Desktop kills the server. Bound every network
+// call so a slow provider fails fast with a readable error instead. Override
+// with SIMPLEFIN_TIMEOUT_MS.
+const FETCH_TIMEOUT_MS = Number(process.env.SIMPLEFIN_TIMEOUT_MS) || 25_000;
+
+/** fetch() with a hard timeout. Translates an abort into a clear message. */
+async function fetchWithTimeout(
+  url: string,
+  init: RequestInit & { timeoutMs?: number } = {},
+): Promise<Response> {
+  const { timeoutMs = FETCH_TIMEOUT_MS, ...rest } = init;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...rest, signal: controller.signal });
+  } catch (err) {
+    if (err instanceof Error && err.name === "AbortError") {
+      throw new Error(
+        `SimpleFIN request timed out after ${Math.round(timeoutMs / 1000)}s — ` +
+          `the bank aggregator is slow or a linked bank needs re-authentication. Try again shortly.`,
+      );
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 interface SfTransaction {
   id: string;
   posted: number; // unix seconds
@@ -94,7 +123,7 @@ export async function claimSetupToken(setupToken: string): Promise<string> {
     throw new Error("Invalid setup token (not base64)");
   }
   if (!claimUrl.startsWith("http")) throw new Error("Invalid setup token (decoded value is not a URL)");
-  const res = await fetch(claimUrl, { method: "POST", headers: { "Content-Length": "0" } });
+  const res = await fetchWithTimeout(claimUrl, { method: "POST", headers: { "Content-Length": "0" } });
   if (!res.ok) throw new Error(`SimpleFIN claim failed (${res.status}) — setup tokens are one-time use; generate a fresh one`);
   const accessUrl = (await res.text()).trim();
   if (!accessUrl.startsWith("http")) throw new Error("SimpleFIN claim returned an unexpected response");
@@ -103,7 +132,7 @@ export async function claimSetupToken(setupToken: string): Promise<string> {
 
 async function fetchAccounts(accessUrl: string, sinceEpoch: number): Promise<SfAccountsResponse> {
   const { baseUrl, authHeader } = parseAccessUrl(accessUrl);
-  const res = await fetch(`${baseUrl}/accounts?start-date=${sinceEpoch}`, {
+  const res = await fetchWithTimeout(`${baseUrl}/accounts?start-date=${sinceEpoch}`, {
     headers: { Authorization: authHeader },
   });
   if (res.status === 403) throw new Error("SimpleFIN access revoked — relink with a new setup token");

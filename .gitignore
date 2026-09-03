@@ -7,3 +7,6 @@ data/*.db
 data/*.db-*
 data/*.csv
 *.csv
+
+# Personal budget one-pager (contains income/bill amounts)
+month-structure.md

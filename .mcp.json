@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "finance": {
+      "command": "node",
+      "args": ["dist/index.js"],
+      "env": {
+        "FINANCE_DB_PATH": "data/finance.db"
+      }
+    }
+  }
+}
