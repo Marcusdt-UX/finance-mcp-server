@@ -1,9 +1,10 @@
 # finance-mcp-server
 
-Your personal finance tracker as an MCP server. Import a Rocket Money CSV
-into a local SQLite database and ask Claude about it — spending, subscriptions,
-cash flow, merchant history, debt payoff. Everything stays on your machine;
-the only thing that leaves is the answer to a question you asked.
+Your personal finance tracker as an MCP server. Sync your bank via SimpleFIN —
+or backfill from a CSV — into a local SQLite database and ask Claude about it:
+spending, subscriptions, cash flow, merchant history, debt payoff. Everything
+stays on your machine; the only thing that leaves is the answer to a question
+you asked.
 
 ![Finance HUD dashboard (synthetic demo data)](docs/hud.png)
 
@@ -22,22 +23,13 @@ npm install
 npm run build
 ```
 
-## Import your data
+## Get your data in
 
-Export your transactions from Rocket Money (Settings → Export Data → CSV), then:
+### Live bank sync (SimpleFIN) — recommended
 
-```bash
-npm run import -- "C:/path/to/rocket-money-export.csv"
-```
-
-Re-running with an updated export is safe — rows dedupe by a stable hash, so
-only genuinely new transactions are added. The database lives at `data/finance.db`
-(override with the `FINANCE_DB_PATH` env var).
-
-## Real-time balances (SimpleFIN)
-
-Live account balances and ongoing transaction sync via SimpleFIN Bridge
-(read-only bank aggregation, ~$15/yr). Get a one-time **setup token** from
+The primary data source. Live account balances and ongoing transaction sync via
+SimpleFIN Bridge (read-only bank aggregation, ~$15/yr) — no CSV and no specific
+budgeting app required. Get a one-time **setup token** from
 [bridge.simplefin.org](https://bridge.simplefin.org) (My Account), then:
 
 ```bash
@@ -45,14 +37,25 @@ npm run link -- "<paste-setup-token>"
 ```
 
 This claims the token into a durable access URL stored **locally** in
-`data/finance.db` (it never leaves your machine) and runs an initial
-365-day sync. After that, balances are live and you can `finance_sync` (or
-just ask Claude to sync) to pull new transactions — no more CSV exports
-needed for ongoing data. The CSV import stays useful for the historical
-backfill before your bank's sync window.
+`data/finance.db` (it never leaves your machine) and runs an initial 365-day
+sync. After that, balances are live — `finance_sync` (or just ask Claude to
+sync) pulls new transactions. You can also link from within Claude via the
+`finance_link_bank` tool, but the CLI keeps the token out of the chat
+transcript. The database lives at `data/finance.db` (override with the
+`FINANCE_DB_PATH` env var).
 
-You can also link from within Claude via the `finance_link_bank` tool, but
-the CLI keeps the token out of the chat transcript.
+### Optional: Rocket Money CSV backfill
+
+Purely optional — SimpleFIN alone runs the whole tracker. If you're coming from
+Rocket Money, you can backfill history from *before* your bank's sync window.
+Export from Rocket Money (Settings → Export Data → CSV), then:
+
+```bash
+npm run import -- "C:/path/to/rocket-money-export.csv"
+```
+
+Re-running with an updated export is safe — rows dedupe by a stable hash, so
+only genuinely new transactions are added.
 
 ## Local HUD (dashboard)
 
