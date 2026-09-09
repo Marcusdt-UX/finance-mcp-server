@@ -1,6 +1,6 @@
 {
   "name": "finance-mcp-server",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Personal finance tracker as an MCP server — query your transactions, subscriptions, cash flow, and debt payoff through Claude. Live bank sync via SimpleFIN into a local SQLite store, with optional Rocket Money CSV backfill.",
   "type": "module",
   "license": "MIT",
