@@ -6,7 +6,7 @@
 // core's ExternalTransaction shape so the ported planner logic runs
 // unchanged.
 
-import Database from "better-sqlite3";
+import { Database } from "./sqlite.js";
 import { existsSync, mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import type { ExternalTransaction, SpendingCategory } from "../core/types.js";
@@ -45,9 +45,9 @@ export function resolveDbPath(raw: string | undefined): string {
 
 const DEFAULT_DB_PATH = resolveDbPath(process.env.FINANCE_DB_PATH);
 
-let _db: Database.Database | null = null;
+let _db: Database | null = null;
 
-export function getDb(dbPath: string = DEFAULT_DB_PATH): Database.Database {
+export function getDb(dbPath: string = DEFAULT_DB_PATH): Database {
   if (_db) return _db;
   const dir = dirname(dbPath);
   if (!existsSync(dir)) mkdirSync(dir, { recursive: true });

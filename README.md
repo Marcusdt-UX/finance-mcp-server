@@ -118,7 +118,7 @@ Override the port with `HUD_PORT`.
 yourself, below), then drag it onto **Settings → Extensions** in Claude Desktop.
 It'll ask for a **Database file path** — leave the default for a fresh store, or
 point it at an existing `finance.db` to reuse that data. The bundle is
-self-contained (bundled Node deps incl. the native SQLite binary) and, being
+self-contained (bundled Node deps; SQLite comes from Node's built-in `node:sqlite`, so nothing native to rebuild when Claude Desktop updates) and, being
 compiled, is **win32-x64 only** for now; on other platforms use the manual
 config below after `npm install && npm run build`.
 
