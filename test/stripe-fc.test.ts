@@ -110,10 +110,11 @@ test("balances: cents → dollars; credit stored as positive amount owed", () =>
   assert.equal(normalizeAccount(acct({ balance: null })).balance, null);
 });
 
-test("transactions: cents → signed dollars, UTC date", () => {
+test("transactions: cents → signed dollars, posted date (UTC)", () => {
   const t = normalizeTransaction(txn());
   assert.equal(t.amount, -10);
-  assert.equal(t.date, "2025-11-29");
+  assert.equal(t.date, "2025-11-30"); // posted date, like SimpleFIN
+  assert.equal(normalizeTransaction(txn({ status_transitions: undefined })).date, "2025-11-29");
   assert.equal(t.currency, "USD");
   assert.equal(normalizeTransaction(txn({ amount: 250000, description: "PAYROLL ACME" })).amount, 2500);
 });
@@ -206,4 +207,36 @@ test("db path: unexpanded extension placeholders don't resolve against cwd", asy
   assert.ok(!expanded.includes("${"));
   assert.match(expanded, /data[\\/]finance\.db$/);
   assert.equal(resolveDbPath("C:/x/finance.db"), "C:/x/finance.db");
+});
+
+test("reconcile: SimpleFIN copies of Stripe transactions are removed, repeats kept", () => {
+  const now = new Date().toISOString();
+  const row = (id: string, txn_date: string, amount: number, account: string, desc: string) => ({
+    id, txn_date, amount, account, description: desc, raw_description: desc, merchant_key: desc.toLowerCase(),
+    category: "other" as const, institution: "Chase", is_recurring: false, account_id: account, user_id: "local", created_at: now,
+  });
+  db.insertTransactions([
+    row("sf:a", "2026-11-19", -9.99, "CHASE COLLEGE (4071)", "GOOGLE *WEBTOON"),
+    row("sf:b", "2026-11-20", -2, "CHASE COLLEGE (4071)", "ROBINHOOD Funds XXXXX8779"),
+    row("sf:c", "2026-11-20", -2, "CHASE COLLEGE (4071)", "ROBINHOOD Funds XXXXX8779 second"),
+    row("sf:other-acct", "2026-11-20", -2, "Savor (7630)", "ROBINHOOD"),
+    row("sf:far", "2026-10-01", -9.99, "CHASE COLLEGE (4071)", "GOOGLE *WEBTOON"),
+    row("fc:fctxn_w", "2026-11-18", -9.99, "CHASE COLLEGE ••4071", "GOOGLE *WEBTOON Manga 855"),
+    row("fc:fctxn_r", "2026-11-20", -2, "CHASE COLLEGE ••4071", "ROBINHOOD Funds 831728779"),
+  ]);
+  const { removed } = db.reconcileWithStripe();
+  assert.equal(removed, 2);
+  const ids = db.allTransactions({ from: "2026-09-01" }).map((t) => t.id).sort();
+  assert.ok(ids.includes("sf:c"), "second real $2 charge kept");
+  assert.ok(ids.includes("sf:other-acct"), "other account untouched");
+  assert.ok(ids.includes("sf:far"), "outside the date window untouched");
+  assert.ok(!ids.includes("sf:a") && !ids.includes("sf:b"));
+  assert.equal(db.reconcileWithStripe().removed, 0, "idempotent");
+});
+
+test("account last4 parsing", () => {
+  assert.equal(db.accountLast4("CHASE COLLEGE ••4071"), "4071");
+  assert.equal(db.accountLast4("CHASE COLLEGE (4071)"), "4071");
+  assert.equal(db.accountLast4("WELLS FARGO ACTIVE CASH VISA CARD ...0053 (0053)"), "0053");
+  assert.equal(db.accountLast4("Freedom Unlimited"), null);
 });

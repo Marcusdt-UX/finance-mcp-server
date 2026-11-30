@@ -2,7 +2,7 @@
   "manifest_version": "0.3",
   "name": "finance-mcp-server",
   "display_name": "Finance MCP",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "description": "Query your own transactions, subscriptions, cash flow, and debt payoff through Claude — live bank data via Stripe Financial Connections, stored locally.",
   "long_description": "A local-first personal finance tracker exposed as MCP tools. Live bank data comes from Stripe Financial Connections: you link your bank once on Stripe's page in your browser, and balances and transactions sync through your own Stripe account. SimpleFIN Bridge is still supported as an alternative source, and a Rocket Money CSV export can backfill older history. Transactions and balances live in a local SQLite file on your machine; your Stripe keys stay in this extension's settings. Tools cover spending by category, recurring-charge/subscription detection with price-hike flags, an N-day cash-flow forecast, merchant history, and avalanche/snowball debt-payoff simulation.",
   "author": {

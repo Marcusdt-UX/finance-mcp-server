@@ -482,3 +482,97 @@ export function recategorizeAll(): number {
   tx();
   return total;
 }
+
+// ---- Cross-provider reconciliation (SimpleFIN/CSV → Stripe) ----
+
+/** Last 4 digits from an account label: "CHASE COLLEGE ••4071", "CHASE COLLEGE (4071)", "…0053 (0053)". */
+export function accountLast4(name: string): string | null {
+  const m = name.match(/(?:••|\*\*|\.\.\.|\()\s*(\d{4})\)?\s*$/) ?? name.match(/(\d{4})\)?\s*$/);
+  return m ? m[1] : null;
+}
+
+/**
+ * When an account moves from SimpleFIN (or a CSV) to Stripe, the same
+ * purchase arrives twice: the providers word the descriptor differently
+ * ("XXXXX8779" vs "831728779") and may date it a day or two apart, so the
+ * exact date+amount+description dedupe can't match them.
+ *
+ * For every Stripe (fc:) row, remove one non-Stripe row on the same account
+ * (matched by last 4 digits) with the same amount within ±`days` days.
+ * Each removed row is matched to exactly one Stripe row, so genuinely
+ * repeated charges survive. Stripe rows are kept: their ids keep future
+ * syncs idempotent.
+ */
+export function reconcileWithStripe(days = 3): { removed: number } {
+  const db = getDb();
+  // A Stripe row that already absorbed a duplicate must never absorb another
+  // (that would delete a genuinely repeated charge on the next run).
+  db.exec("CREATE TABLE IF NOT EXISTS stripe_reconciled (fc_id TEXT PRIMARY KEY, removed_id TEXT NOT NULL, at TEXT NOT NULL)");
+  const fc = db
+    .prepare(
+      `SELECT id, txn_date, amount, account FROM transactions
+       WHERE id LIKE 'fc:%' AND id NOT IN (SELECT fc_id FROM stripe_reconciled)
+       ORDER BY txn_date, id`,
+    )
+    .all() as { id: string; txn_date: string; amount: number; account: string }[];
+  if (!fc.length) return { removed: 0 };
+
+  const others = db
+    .prepare(
+      `SELECT id, txn_date, amount, account FROM transactions
+       WHERE id NOT LIKE 'fc:%' AND txn_date >= date(?, '-' || ? || ' days')
+       ORDER BY txn_date, id`,
+    )
+    .all(fc[0].txn_date, days) as { id: string; txn_date: string; amount: number; account: string }[];
+
+  const pool = new Map<string, { id: string; t: number }[]>(); // last4|amount → candidates
+  for (const o of others) {
+    const l4 = accountLast4(o.account);
+    if (!l4) continue;
+    const k = `${l4}|${o.amount.toFixed(2)}`;
+    const list = pool.get(k) ?? [];
+    list.push({ id: o.id, t: Date.parse(o.txn_date) });
+    pool.set(k, list);
+  }
+
+  const toDelete: { fc: string; other: string }[] = [];
+  const window = days * 86_400_000;
+  for (const f of fc) {
+    const l4 = accountLast4(f.account);
+    if (!l4) continue;
+    const list = pool.get(`${l4}|${f.amount.toFixed(2)}`);
+    if (!list?.length) continue;
+    const t = Date.parse(f.txn_date);
+    let best = -1;
+    for (let i = 0; i < list.length; i++) {
+      const d = Math.abs(list[i].t - t);
+      if (d <= window && (best < 0 || d < Math.abs(list[best].t - t))) best = i;
+    }
+    if (best >= 0) toDelete.push({ fc: f.id, other: list.splice(best, 1)[0].id });
+  }
+
+  const del = db.prepare("DELETE FROM transactions WHERE id = ?");
+  const mark = db.prepare("INSERT OR IGNORE INTO stripe_reconciled (fc_id, removed_id, at) VALUES (?, ?, ?)");
+  const at = new Date().toISOString();
+  db.transaction(() => {
+    for (const p of toDelete) {
+      del.run(p.other);
+      mark.run(p.fc, p.other, at);
+    }
+  })();
+  return { removed: toDelete.length };
+}
+
+/**
+ * Accounts for the balance view: a non-Stripe account whose last 4 digits
+ * match a Stripe-linked account is superseded and hidden, so net worth
+ * doesn't count the same account twice.
+ */
+export function currentAccounts(): (StoredAccount & { stale: boolean })[] {
+  const all = getAccounts();
+  const stripeL4 = new Set(all.filter((a) => a.external_id.startsWith("fc:")).map((a) => accountLast4(a.name)).filter(Boolean));
+  const weekAgo = Date.now() - 7 * 86_400_000;
+  return all
+    .filter((a) => a.external_id.startsWith("fc:") || !stripeL4.has(accountLast4(a.name)))
+    .map((a) => ({ ...a, stale: Date.parse(a.last_synced_at) < weekAgo }));
+}

@@ -366,7 +366,8 @@ export function normalizeTransaction(t: FcTransaction): NormalizedTransaction {
     amount: t.amount / 100,
     currency: (t.currency || "usd").toUpperCase(),
     description: (t.description || "Transaction").trim(),
-    date: toDate(t.transacted_at),
+    // Posted date lines up with what banks (and SimpleFIN) report; fall back to the transaction date.
+    date: toDate(t.status_transitions?.posted_at ?? t.transacted_at),
     status: t.status,
   };
 }

@@ -29,6 +29,8 @@ import {
   getMeta,
   upsertAccount,
   getAccounts,
+  currentAccounts,
+  reconcileWithStripe,
   addCategoryRule,
   listCategoryRules,
   removeCategoryRule,
@@ -64,7 +66,7 @@ import type { SpendingCategory } from "./core/types.js";
 const CHARACTER_LIMIT = 25000;
 const SPENDING_CATEGORIES = Object.keys(CATEGORY_META) as SpendingCategory[];
 
-const server = new McpServer({ name: "finance-mcp-server", version: "0.2.2" });
+const server = new McpServer({ name: "finance-mcp-server", version: "0.2.3" });
 
 /** Standard tool result: JSON in text + structuredContent mirror. */
 function result(data: Record<string, unknown>) {
@@ -139,7 +141,8 @@ server.registerTool(
       transactions: span.count,
       span: { from: span.min, to: span.max },
       last_import_at: getMeta("last_import_at"),
-      bank_linked: hasConnection(),
+      bank_linked: connected(),
+      bank_source: bankSource(),
       ...(accts.length > 0 ? { balances: netWorthView() } : {}),
       by_category: categoryTotals(),
     });
@@ -367,7 +370,9 @@ function persistBankData(accounts: StoredAccount[], txns: import("./store/db.js"
   for (const a of accounts) upsertAccount(a);
   applyRulesToRows(txns); // honor merchant→category rules on incoming data
   const { inserted } = insertTransactions(txns);
-  return { accounts: accounts.length, newTransactions: inserted };
+  // Drop SimpleFIN/CSV copies of transactions Stripe now also reports.
+  const { removed } = bankSource() === "stripe" ? reconcileWithStripe() : { removed: 0 };
+  return { accounts: accounts.length, newTransactions: inserted, ...(removed ? { duplicatesRemoved: removed } : {}) };
 }
 
 /** Fetch from whichever source is active. */
@@ -382,14 +387,14 @@ async function fetchBank(sinceEpoch: number, balancesOnly = false) {
 
 /** Net worth from cached account balances (credit/loan stored positive owed). */
 function netWorthView() {
-  const accts = getAccounts();
+  const accts = currentAccounts();
   const assets = accts.filter((a) => !["credit", "loan"].includes(a.type)).reduce((s, a) => s + a.balance, 0);
   const liabilities = accts.filter((a) => ["credit", "loan"].includes(a.type)).reduce((s, a) => s + a.balance, 0);
   return {
     accounts: accts.map((a) => ({
       name: a.name, institution: a.institution, type: a.type,
       balance: Math.round(a.balance * 100) / 100, currency: a.currency,
-      as_of: a.balance_date, last_synced_at: a.last_synced_at,
+      as_of: a.balance_date, last_synced_at: a.last_synced_at, ...(a.stale ? { stale: true } : {}),
     })),
     assets: Math.round(assets * 100) / 100,
     liabilities: Math.round(liabilities * 100) / 100,
