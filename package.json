@@ -1,7 +1,7 @@
 {
   "name": "finance-mcp-server",
-  "version": "0.1.1",
-  "description": "Personal finance tracker as an MCP server — query your transactions, subscriptions, cash flow, and debt payoff through Claude. Live bank sync via SimpleFIN into a local SQLite store, with optional Rocket Money CSV backfill.",
+  "version": "0.2.3",
+  "description": "Personal finance tracker as an MCP server \u2014 query your transactions, subscriptions, cash flow, and debt payoff through Claude. Live bank data via Stripe Financial Connections (or SimpleFIN) into a local SQLite store, with optional Rocket Money CSV backfill.",
   "type": "module",
   "license": "MIT",
   "author": "Marcus Thomas (https://marcusdthomas.com)",
@@ -15,22 +15,24 @@
     "dev": "tsx watch src/index.ts",
     "import": "tsx src/store/import-cli.ts",
     "link": "tsx src/store/link-cli.ts",
+    "link:stripe": "tsx src/store/stripe-link-cli.ts",
     "hud": "tsx src/hud/server.ts",
-    "clean": "rm -rf dist"
+    "clean": "rm -rf dist",
+    "test": "tsx --test test/*.test.ts",
+    "typecheck": "tsc --noEmit"
   },
   "engines": {
-    "node": ">=18"
+    "node": ">=22.13"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.12.0",
-    "better-sqlite3": "^11.8.0",
     "csv-parse": "^5.6.0",
     "zod": "^3.23.8"
   },
   "devDependencies": {
-    "@types/better-sqlite3": "^7.6.11",
     "@types/node": "^22.10.0",
     "tsx": "^4.19.2",
     "typescript": "^5.7.2"
-  }
+  },
+  "keywords": []
 }

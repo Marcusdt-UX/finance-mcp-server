@@ -2,8 +2,9 @@
 /**
  * finance-mcp-server
  *
- * Personal finance tracker exposed as MCP tools. Ingests a Rocket Money
- * CSV into a local SQLite store and answers questions over it —
+ * Personal finance tracker exposed as MCP tools. Live bank data comes from
+ * Stripe Financial Connections (or SimpleFIN), with Rocket Money CSV as an
+ * optional backfill, all in a local SQLite store. Answers questions over it —
  * transaction search, spending breakdowns, subscription detection,
  * cash-flow forecasting, merchant history, and debt-payoff planning.
  *
@@ -28,6 +29,8 @@ import {
   getMeta,
   upsertAccount,
   getAccounts,
+  currentAccounts,
+  reconcileWithStripe,
   addCategoryRule,
   listCategoryRules,
   removeCategoryRule,
@@ -42,6 +45,17 @@ import {
   setAccessUrl,
   hasConnection,
 } from "./store/simplefin.js";
+import {
+  stripeConfigured,
+  hasStripeConnection,
+  fetchStripe,
+  startStripeLink,
+  disconnectStripe,
+  getLinkStatus,
+  stripeMode,
+  envSetting,
+  STRIPE_INITIAL_SINCE,
+} from "./store/stripe.js";
 import { detectSubscriptions, subscriptionTotals } from "./core/subscriptions.js";
 import { detectRecurringExternal } from "./core/planner.js";
 import { buildCashFlowProjection } from "./core/cashflow-calendar.js";
@@ -52,7 +66,7 @@ import type { SpendingCategory } from "./core/types.js";
 const CHARACTER_LIMIT = 25000;
 const SPENDING_CATEGORIES = Object.keys(CATEGORY_META) as SpendingCategory[];
 
-const server = new McpServer({ name: "finance-mcp-server", version: "0.1.0" });
+const server = new McpServer({ name: "finance-mcp-server", version: "0.2.3" });
 
 /** Standard tool result: JSON in text + structuredContent mirror. */
 function result(data: Record<string, unknown>) {
@@ -127,7 +141,8 @@ server.registerTool(
       transactions: span.count,
       span: { from: span.min, to: span.max },
       last_import_at: getMeta("last_import_at"),
-      bank_linked: hasConnection(),
+      bank_linked: connected(),
+      bank_source: bankSource(),
       ...(accts.length > 0 ? { balances: netWorthView() } : {}),
       by_category: categoryTotals(),
     });
@@ -315,28 +330,71 @@ server.registerTool(
   },
 );
 
-// ---- SimpleFIN: real-time balances + live transaction sync ----
+// ---- Live bank data: Stripe Financial Connections (default) or SimpleFIN ----
+//
+// FINANCE_BANK_SOURCE = "stripe" | "simplefin" picks the source explicitly.
+// Unset: Stripe when a Stripe secret key is configured, else SimpleFIN.
 
 const DAY = 86400;
+/** Stripe posts transactions late; re-read this many days back on each sync. Dedupe absorbs the overlap. */
+const STRIPE_OVERLAP_DAYS = 5;
 
-/** Persist a SimpleFIN fetch: upsert balances, insert new transactions. */
-function persistSimplefin(accounts: StoredAccount[], txns: import("./store/db.js").StoredTxn[]) {
+type BankSource = "stripe" | "simplefin";
+function bankSource(): BankSource {
+  const pick = envSetting("FINANCE_BANK_SOURCE")?.toLowerCase();
+  if (pick === "stripe" || pick === "simplefin") return pick;
+  return stripeConfigured() ? "stripe" : "simplefin";
+}
+function connected(): boolean {
+  return bankSource() === "stripe" ? hasStripeConnection() : hasConnection();
+}
+function notLinkedHint(): Record<string, unknown> {
+  if (bankSource() === "stripe") {
+    const link = getLinkStatus();
+    return {
+      connected: false,
+      source: "stripe",
+      mode: stripeMode(),
+      link_status: link,
+      hint:
+        link?.state === "waiting"
+          ? `A Stripe link page is open at ${link.url} — finish linking there, then try again.`
+          : "No bank linked yet — run finance_link_bank (no arguments) to open Stripe's bank linking page.",
+    };
+  }
+  return { connected: false, source: "simplefin", hint: "No bank linked yet — run finance_link_bank with a SimpleFIN setup token from bridge.simplefin.org." };
+}
+
+/** Persist a bank fetch: upsert balances, insert new transactions. */
+function persistBankData(accounts: StoredAccount[], txns: import("./store/db.js").StoredTxn[]) {
   for (const a of accounts) upsertAccount(a);
   applyRulesToRows(txns); // honor merchant→category rules on incoming data
   const { inserted } = insertTransactions(txns);
-  return { accounts: accounts.length, newTransactions: inserted };
+  // Drop SimpleFIN/CSV copies of transactions Stripe now also reports.
+  const { removed } = bankSource() === "stripe" ? reconcileWithStripe() : { removed: 0 };
+  return { accounts: accounts.length, newTransactions: inserted, ...(removed ? { duplicatesRemoved: removed } : {}) };
+}
+
+/** Fetch from whichever source is active. */
+async function fetchBank(sinceEpoch: number, balancesOnly = false) {
+  if (bankSource() === "stripe") {
+    const r = await fetchStripe(sinceEpoch, { balancesOnly });
+    return { accounts: r.accounts, txns: r.txns, warnings: r.warnings, refresh: r.refresh };
+  }
+  const r = await fetchSimplefin(getAccessUrl()!, sinceEpoch);
+  return { ...r, refresh: undefined };
 }
 
 /** Net worth from cached account balances (credit/loan stored positive owed). */
 function netWorthView() {
-  const accts = getAccounts();
+  const accts = currentAccounts();
   const assets = accts.filter((a) => !["credit", "loan"].includes(a.type)).reduce((s, a) => s + a.balance, 0);
   const liabilities = accts.filter((a) => ["credit", "loan"].includes(a.type)).reduce((s, a) => s + a.balance, 0);
   return {
     accounts: accts.map((a) => ({
       name: a.name, institution: a.institution, type: a.type,
       balance: Math.round(a.balance * 100) / 100, currency: a.currency,
-      as_of: a.balance_date, last_synced_at: a.last_synced_at,
+      as_of: a.balance_date, last_synced_at: a.last_synced_at, ...(a.stale ? { stale: true } : {}),
     })),
     assets: Math.round(assets * 100) / 100,
     liabilities: Math.round(liabilities * 100) / 100,
@@ -347,20 +405,34 @@ function netWorthView() {
 server.registerTool(
   "finance_link_bank",
   {
-    title: "Link Bank (SimpleFIN)",
+    title: "Link Bank",
     description:
-      "Connect a bank via SimpleFIN Bridge for real-time balances and ongoing transaction sync. Get a one-time setup token from bridge.simplefin.org (My Account → generate a token) and pass it here. Claims the token into a durable access URL stored locally, then runs an initial 365-day sync. Idempotent transactions (dedupe by provider id). Args: setup_token. Returns account balances + import counts.",
-    inputSchema: { setup_token: z.string().min(1).describe("One-time SimpleFIN setup token (base64) from bridge.simplefin.org") },
+      "Connect a bank for live balances and ongoing transaction sync. With Stripe (the default when Stripe keys are set in the extension settings): no arguments — opens Stripe's bank linking page in the browser and returns its local URL; the user picks their bank and signs in there, then the first sync (up to ~180 days) runs automatically. Call finance_balances afterwards to check. With SimpleFIN: pass setup_token, a one-time token from bridge.simplefin.org; runs an initial 365-day sync. Transactions dedupe by provider id. Returns the link URL (Stripe) or account balances + import counts (SimpleFIN).",
+    inputSchema: { setup_token: z.string().min(1).optional().describe("SimpleFIN only: one-time setup token (base64) from bridge.simplefin.org. Leave out for Stripe.") },
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
   },
   async ({ setup_token }) => {
     try {
+      if (bankSource() === "stripe") {
+        if (setup_token) return errorResult("This server uses Stripe for bank data; setup_token is only for SimpleFIN. Call finance_link_bank with no arguments.");
+        const link = await startStripeLink(async () => {
+          const { accounts, txns } = await fetchStripe(STRIPE_INITIAL_SINCE());
+          persistBankData(accounts, txns);
+        });
+        return result({
+          ok: true,
+          source: "stripe",
+          ...link,
+          next: "A browser tab should have opened. If not, open the url. Pick your bank and sign in on Stripe's page; when it says Linked, call finance_balances. Transactions can take a few minutes to arrive from the bank — run finance_sync later to pull more.",
+        });
+      }
+      if (!setup_token) return errorResult("SimpleFIN needs a setup_token from bridge.simplefin.org. (To use Stripe instead, set the Stripe keys in the extension settings.)");
       const accessUrl = await claimSetupToken(setup_token);
       setAccessUrl(accessUrl);
       const since = Math.floor(Date.now() / 1000) - 365 * DAY;
       const { accounts, txns, warnings } = await fetchSimplefin(accessUrl, since);
-      const counts = persistSimplefin(accounts, txns);
-      return result({ ok: true, ...counts, warnings, ...netWorthView() });
+      const counts = persistBankData(accounts, txns);
+      return result({ ok: true, source: "simplefin", ...counts, warnings, ...netWorthView() });
     } catch (e) {
       return errorResult(e instanceof Error ? e.message : String(e));
     }
@@ -372,22 +444,19 @@ server.registerTool(
   {
     title: "Real-Time Balances",
     description:
-      "Live per-account balances and net worth via SimpleFIN (fetched fresh on each call, then cached). Credit-card and loan balances are shown as positive amounts OWED and subtracted from net worth. If the live fetch fails, returns the last cached balances with a note. Requires finance_link_bank first. No args. Returns { accounts: [{name, institution, type, balance, currency, as_of}], assets, liabilities, net_worth, live }.",
+      "Live per-account balances and net worth from the linked bank (Stripe Financial Connections or SimpleFIN), fetched fresh on each call, then cached. Credit-card and loan balances are shown as positive amounts OWED and subtracted from net worth. If the live fetch fails, returns the last cached balances with a note. Requires finance_link_bank first. No args. Returns { source, accounts: [{name, institution, type, balance, currency, as_of}], assets, liabilities, net_worth, live }.",
     inputSchema: {},
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
   },
   async () => {
-    if (!hasConnection()) {
-      return result({ connected: false, hint: "No bank linked yet — run finance_link_bank with a SimpleFIN setup token from bridge.simplefin.org." });
-    }
-    // start-date = now → balances with minimal transaction payload
+    if (!connected()) return result(notLinkedHint());
     try {
       const since = Math.floor(Date.now() / 1000) - DAY;
-      const { accounts, warnings } = await fetchSimplefin(getAccessUrl()!, since);
+      const { accounts, warnings, refresh } = await fetchBank(since, true);
       for (const a of accounts) upsertAccount(a);
-      return result({ live: true, warnings, ...netWorthView() });
+      return result({ live: true, source: bankSource(), warnings, refresh, ...netWorthView() });
     } catch (e) {
-      return result({ live: false, error: e instanceof Error ? e.message : String(e), note: "Live fetch failed — showing last cached balances.", ...netWorthView() });
+      return result({ live: false, source: bankSource(), error: e instanceof Error ? e.message : String(e), note: "Live fetch failed — showing last cached balances.", ...netWorthView() });
     }
   },
 );
@@ -395,30 +464,29 @@ server.registerTool(
 server.registerTool(
   "finance_sync",
   {
-    title: "Sync Bank (SimpleFIN)",
+    title: "Sync Bank",
     description:
-      "Pull new transactions and refresh balances from SimpleFIN. By default fetches from the day after the latest transaction already in the store (so it won't re-pull or double-count history from your CSV) — pass days_back to force a wider window (e.g. 365 for a full refresh). Transactions dedupe by provider id. Requires finance_link_bank first. Args: days_back (optional, 1-730). Returns { accounts, newTransactions, store_span }.",
+      "Pull new transactions and refresh balances from the linked bank (Stripe Financial Connections or SimpleFIN). By default fetches from just before the latest transaction already in the store (so it won't re-pull or double-count history from your CSV) — pass days_back to force a wider window (e.g. 365 for a full refresh). Transactions dedupe by provider id and by date+amount+description. With Stripe, a background refresh is also requested; anything it finds arrives on the next sync. Requires finance_link_bank first. Args: days_back (optional, 1-730). Returns { source, accounts, newTransactions, store_span }.",
     inputSchema: { days_back: z.number().int().min(1).max(730).optional().describe("Override: fetch this many days back instead of since the last stored transaction") },
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
   },
   async ({ days_back }) => {
-    if (!hasConnection()) {
-      return errorResult("No bank linked yet — run finance_link_bank first.");
-    }
+    if (!connected()) return errorResult(String(notLinkedHint().hint));
     try {
       let since: number;
       if (days_back != null) {
         since = Math.floor(Date.now() / 1000) - days_back * DAY;
       } else {
         const span = dataSpan();
+        const overlap = bankSource() === "stripe" ? -STRIPE_OVERLAP_DAYS * DAY : DAY;
         since = span.max
-          ? Math.floor(new Date(span.max).getTime() / 1000) + DAY
+          ? Math.floor(new Date(span.max).getTime() / 1000) + overlap
           : Math.floor(Date.now() / 1000) - 365 * DAY;
       }
-      const { accounts, txns, warnings } = await fetchSimplefin(getAccessUrl()!, since);
-      const counts = persistSimplefin(accounts, txns);
+      const { accounts, txns, warnings, refresh } = await fetchBank(since);
+      const counts = persistBankData(accounts, txns);
       const span = dataSpan();
-      return result({ ok: true, ...counts, warnings, store_span: { min: span.min, max: span.max, total: span.count } });
+      return result({ ok: true, source: bankSource(), ...counts, warnings, refresh, store_span: { min: span.min, max: span.max, total: span.count } });
     } catch (e) {
       return errorResult(e instanceof Error ? e.message : String(e));
     }
@@ -430,13 +498,21 @@ server.registerTool(
   {
     title: "Disconnect Bank",
     description:
-      "Forget the SimpleFIN connection (clears the stored access URL). Imported transactions and cached balances are kept. No args.",
+      "Disconnect the linked bank. With Stripe: tells Stripe to disconnect every linked account (Stripe stops reading the bank) and forgets them locally. With SimpleFIN: clears the stored access URL. Imported transactions and cached balances are kept. No args.",
     inputSchema: {},
-    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true },
   },
   async () => {
-    setMeta("simplefin_access_url", "");
-    return result({ ok: true, disconnected: true });
+    try {
+      if (bankSource() === "stripe") {
+        const r = await disconnectStripe();
+        return result({ ok: true, source: "stripe", ...r });
+      }
+      setMeta("simplefin_access_url", "");
+      return result({ ok: true, source: "simplefin", disconnected: true });
+    } catch (e) {
+      return errorResult(e instanceof Error ? e.message : String(e));
+    }
   },
 );
 
