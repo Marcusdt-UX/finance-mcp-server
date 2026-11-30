@@ -23,6 +23,7 @@ import {
   ensureCustomer,
   getAccount,
   getSessionAccounts,
+  listCustomerAccounts,
   listTransactions,
   normalizeAccount,
   normalizeTransaction,
@@ -121,6 +122,8 @@ export interface StripeFetchResult {
   txns: StoredTxn[];
   warnings: string[];
   refresh: { account: string; transactions: string | null; balance: string | null }[];
+  /** Accounts found on Stripe that weren't saved locally, now added. */
+  adopted: string[];
 }
 
 /**
@@ -133,7 +136,27 @@ export interface StripeFetchResult {
 export async function fetchStripe(sinceEpoch: number, opts: { balancesOnly?: boolean } = {}): Promise<StripeFetchResult> {
   const client = getStripe();
   const now = new Date().toISOString();
-  const out: StripeFetchResult = { accounts: [], txns: [], warnings: [], refresh: [] };
+  const out: StripeFetchResult = { accounts: [], txns: [], warnings: [], refresh: [], adopted: [] };
+
+  // Pick up accounts linked on Stripe but never saved here (e.g. the link
+  // tab was closed or replaced before it reported back). Stripe is the
+  // source of truth for what this customer has linked.
+  const adoptedIds = new Set<string>();
+  const customerId = getMeta(customerKey());
+  if (customerId) {
+    try {
+      const known = new Set(linkedAccountIds());
+      const missing = (await listCustomerAccounts(client, customerId)).filter((a) => a.status === "active" && !known.has(a.id));
+      for (const a of missing) {
+        await subscribeTransactions(client, a.id).catch(() => undefined);
+        out.adopted.push(normalizeAccount(a).name);
+      }
+      if (missing.length) setLinkedAccountIds([...known, ...missing.map((a) => a.id)]);
+      for (const a of missing) adoptedIds.add(a.id);
+    } catch (e) {
+      out.warnings.push(`Could not check Stripe for other linked accounts: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  }
 
   for (const id of linkedAccountIds()) {
     let acct: FcAccount;
@@ -161,7 +184,9 @@ export async function fetchStripe(sinceEpoch: number, opts: { balancesOnly?: boo
     });
 
     if (opts.balancesOnly) continue;
-    const txns = await listTransactions(client, id, sinceEpoch);
+    // Newly found accounts get the full first-sync window, not just recent days.
+    const since = adoptedIds.has(id) ? Math.min(sinceEpoch, STRIPE_INITIAL_SINCE()) : sinceEpoch;
+    const txns = await listTransactions(client, id, since);
     for (const t of txns) {
       if (t.status !== "posted") continue; // pending may change; void never happened
       const n = normalizeTransaction(t);

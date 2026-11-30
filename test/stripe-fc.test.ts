@@ -240,3 +240,41 @@ test("account last4 parsing", () => {
   assert.equal(db.accountLast4("WELLS FARGO ACTIVE CASH VISA CARD ...0053 (0053)"), "0053");
   assert.equal(db.accountLast4("Freedom Unlimited"), null);
 });
+
+test("sync adopts accounts linked on Stripe but missing locally", async () => {
+  db.setMeta("stripe_fc_accounts:test", JSON.stringify(["fca_1"]));
+  db.setMeta("stripe_customer_id:test", "cus_1");
+  const gs = acct({ id: "fca_gs", category: "cash", subcategory: "savings", display_name: "Online Savings", institution_name: "Marcus by Goldman Sachs", last4: "7565" });
+  const subscribed: string[] = [];
+  const sinces: Record<string, string | null> = {};
+  const { fetchImpl } = fakeStripe({
+    "GET /financial_connections/accounts": (url) => {
+      assert.equal(url.searchParams.get("account_holder[customer]"), "cus_1");
+      return { object: "list", has_more: false, data: [acct(), gs, acct({ id: "fca_old", status: "disconnected" })] };
+    },
+    "POST /financial_connections/accounts/fca_gs/subscribe": () => { subscribed.push("fca_gs"); return gs; },
+    "GET /financial_connections/accounts/fca_1": () => acct(),
+    "GET /financial_connections/accounts/fca_gs": () => gs,
+    "POST /financial_connections/accounts/fca_1/refresh": () => acct(),
+    "POST /financial_connections/accounts/fca_gs/refresh": () => gs,
+    "GET /financial_connections/transactions": (url) => {
+      sinces[url.searchParams.get("account")!] = url.searchParams.get("transacted_at[gte]");
+      return { object: "list", has_more: false, data: [] };
+    },
+  });
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = fetchImpl;
+  try {
+    const now = Math.floor(Date.now() / 1000);
+    const r = await store.fetchStripe(now - 86400);
+    assert.deepEqual(r.adopted, ["Online Savings ••7565"]);
+    assert.deepEqual(subscribed, ["fca_gs"]);
+    assert.deepEqual(store.linkedAccountIds().sort(), ["fca_1", "fca_gs"]);
+    assert.equal(r.accounts.length, 2);
+    assert.ok(Number(sinces.fca_gs) < now - 100 * 86400, "new account pulls full history");
+    assert.ok(Number(sinces.fca_1) >= now - 2 * 86400, "known account pulls recent only");
+    assert.deepEqual((await store.fetchStripe(now)).adopted, [], "second sync adopts nothing");
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
