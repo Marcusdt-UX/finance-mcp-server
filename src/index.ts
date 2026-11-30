@@ -66,7 +66,7 @@ import type { SpendingCategory } from "./core/types.js";
 const CHARACTER_LIMIT = 25000;
 const SPENDING_CATEGORIES = Object.keys(CATEGORY_META) as SpendingCategory[];
 
-const server = new McpServer({ name: "finance-mcp-server", version: "0.2.3" });
+const server = new McpServer({ name: "finance-mcp-server", version: "0.2.4" });
 
 /** Standard tool result: JSON in text + structuredContent mirror. */
 function result(data: Record<string, unknown>) {
@@ -379,7 +379,7 @@ function persistBankData(accounts: StoredAccount[], txns: import("./store/db.js"
 async function fetchBank(sinceEpoch: number, balancesOnly = false) {
   if (bankSource() === "stripe") {
     const r = await fetchStripe(sinceEpoch, { balancesOnly });
-    return { accounts: r.accounts, txns: r.txns, warnings: r.warnings, refresh: r.refresh };
+    return { accounts: r.accounts, txns: r.txns, warnings: r.warnings, refresh: r.refresh, ...(r.adopted.length ? { newly_found_accounts: r.adopted } : {}) };
   }
   const r = await fetchSimplefin(getAccessUrl()!, sinceEpoch);
   return { ...r, refresh: undefined };
@@ -452,9 +452,9 @@ server.registerTool(
     if (!connected()) return result(notLinkedHint());
     try {
       const since = Math.floor(Date.now() / 1000) - DAY;
-      const { accounts, warnings, refresh } = await fetchBank(since, true);
+      const { accounts, warnings, refresh, ...extra } = await fetchBank(since, true);
       for (const a of accounts) upsertAccount(a);
-      return result({ live: true, source: bankSource(), warnings, refresh, ...netWorthView() });
+      return result({ live: true, source: bankSource(), warnings, refresh, ...extra, ...netWorthView() });
     } catch (e) {
       return result({ live: false, source: bankSource(), error: e instanceof Error ? e.message : String(e), note: "Live fetch failed — showing last cached balances.", ...netWorthView() });
     }
@@ -483,10 +483,10 @@ server.registerTool(
           ? Math.floor(new Date(span.max).getTime() / 1000) + overlap
           : Math.floor(Date.now() / 1000) - 365 * DAY;
       }
-      const { accounts, txns, warnings, refresh } = await fetchBank(since);
+      const { accounts, txns, warnings, refresh, ...extra } = await fetchBank(since);
       const counts = persistBankData(accounts, txns);
       const span = dataSpan();
-      return result({ ok: true, source: bankSource(), ...counts, warnings, refresh, store_span: { min: span.min, max: span.max, total: span.count } });
+      return result({ ok: true, source: bankSource(), ...counts, ...extra, warnings, refresh, store_span: { min: span.min, max: span.max, total: span.count } });
     } catch (e) {
       return errorResult(e instanceof Error ? e.message : String(e));
     }
