@@ -195,3 +195,15 @@ test("inactive accounts are reported, not synced", async () => {
     globalThis.fetch = realFetch;
   }
 });
+
+test("db path: unexpanded extension placeholders don't resolve against cwd", async () => {
+  const { resolveDbPath } = await import("../src/store/db.js");
+  const fallback = resolveDbPath(undefined);
+  assert.match(fallback, /data[\\/]finance\.db$/);
+  assert.equal(resolveDbPath(""), fallback);
+  assert.equal(resolveDbPath("${user_config.db_path}"), fallback);
+  const expanded = resolveDbPath("${__dirname}/data/finance.db");
+  assert.ok(!expanded.includes("${"));
+  assert.match(expanded, /data[\\/]finance\.db$/);
+  assert.equal(resolveDbPath("C:/x/finance.db"), "C:/x/finance.db");
+});

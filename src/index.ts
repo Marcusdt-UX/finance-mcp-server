@@ -64,7 +64,7 @@ import type { SpendingCategory } from "./core/types.js";
 const CHARACTER_LIMIT = 25000;
 const SPENDING_CATEGORIES = Object.keys(CATEGORY_META) as SpendingCategory[];
 
-const server = new McpServer({ name: "finance-mcp-server", version: "0.2.0" });
+const server = new McpServer({ name: "finance-mcp-server", version: "0.2.1" });
 
 /** Standard tool result: JSON in text + structuredContent mirror. */
 function result(data: Record<string, unknown>) {

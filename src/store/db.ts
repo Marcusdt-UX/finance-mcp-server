@@ -24,12 +24,26 @@ export interface DateRange {
   to?: string; // YYYY-MM-DD inclusive
 }
 
-const DEFAULT_DB_PATH =
-  process.env.FINANCE_DB_PATH ??
-  new URL("../../data/finance.db", import.meta.url).pathname.replace(
-    /^\/([A-Za-z]:)/,
-    "$1",
-  );
+/** Filesystem path of a URL relative to this file (handles Windows drive letters). */
+const pathFromHere = (rel: string) =>
+  decodeURIComponent(new URL(rel, import.meta.url).pathname).replace(/^\/([A-Za-z]:)/, "$1");
+
+/**
+ * Resolve FINANCE_DB_PATH. Claude Desktop can pass an extension setting's
+ * default through unexpanded (a literal "${__dirname}/data/finance.db"), which
+ * would otherwise resolve against the process cwd (e.g. C:\Windows\system32).
+ * Expand ${__dirname} to the extension root ourselves, and treat any other
+ * leftover "${…}" or a blank value as unset.
+ */
+export function resolveDbPath(raw: string | undefined): string {
+  const fallback = pathFromHere("../../data/finance.db");
+  const v = raw?.trim();
+  if (!v) return fallback;
+  const expanded = v.replace(/\$\{__dirname\}/g, pathFromHere("../.."));
+  return expanded.includes("${") ? fallback : expanded;
+}
+
+const DEFAULT_DB_PATH = resolveDbPath(process.env.FINANCE_DB_PATH);
 
 let _db: Database.Database | null = null;
 

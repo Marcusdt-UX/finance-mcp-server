@@ -1,6 +1,6 @@
 {
   "name": "finance-mcp-server",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Personal finance tracker as an MCP server \u2014 query your transactions, subscriptions, cash flow, and debt payoff through Claude. Live bank data via Stripe Financial Connections (or SimpleFIN) into a local SQLite store, with optional Rocket Money CSV backfill.",
   "type": "module",
   "license": "MIT",
